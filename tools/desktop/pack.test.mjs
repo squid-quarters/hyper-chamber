@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {livingIdentities, recordDescendants} from './owned-processes.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm, writeFile, stat, open} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -311,4 +312,40 @@ test('archive writes retry partial I/O and remove output when a write stalls', a
 		context.mock.restoreAll();
 		await rm(dir, {recursive: true, force: true});
 	}
+});
+
+const entry = (pid, parent, started) => ({pid, parent, started});
+const snapshot = (...rows) => new Map(rows.map(row => [row.pid, row]));
+
+test('finds live descendants and rejects historical parent references to a reused PID', () => {
+	const root = entry(100, 20, 500);
+	const child = entry(101, 100, 510);
+	const grandchild = entry(102, 101, 520);
+	const stale = entry(103, 100, 400);
+	const owned = snapshot(root);
+	recordDescendants(snapshot(root, child, grandchild, stale), owned);
+	assert.deepEqual([...owned.keys()], [100, 101, 102]);
+});
+
+test('walks cycles at most once and never re-attributes a known PID', () => {
+	const root = entry(100, 101, 500);
+	const child = entry(101, 100, 500);
+	const owned = snapshot(root);
+	recordDescendants(snapshot(root, child), owned);
+	assert.deepEqual([...owned.keys()], [100, 101]);
+	const reused = entry(100, 20, 600);
+	const unrelated = entry(102, 100, 610);
+	recordDescendants(snapshot(reused, child, unrelated), owned);
+	assert.deepEqual([...owned.keys()], [100, 101]);
+	assert.deepEqual(livingIdentities(snapshot(reused, child, unrelated), owned), [child]);
+});
+
+test('keeps tracking orphaned descendants after the root exits', () => {
+	const root = entry(100, 20, 500);
+	const child = entry(101, 100, 510);
+	const orphan = entry(101, 1, 510);
+	const grandchild = entry(102, 101, 520);
+	const owned = snapshot(root, child);
+	recordDescendants(snapshot(orphan, grandchild), owned);
+	assert.deepEqual(livingIdentities(snapshot(orphan, grandchild), owned), [child, grandchild]);
 });
