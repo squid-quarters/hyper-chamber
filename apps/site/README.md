@@ -29,3 +29,20 @@ Repository and release links use GitHub’s official `mark-github-16` Octicon in
 The platform grouping draws on viewed [Miro](https://mobbin.com/sites/sections/726d8e20-5a6c-4527-9bf5-606d96eb26f6) and [Discord](https://mobbin.com/sites/sections/2809158e-5935-4deb-9d2d-43c1fac39424) sections from Mobbin. Their grouping informed the presentation; Hyper Chamber’s availability comes from this repository’s implementation and verification records. Impeccable’s clarification and polish guidance, plus OpenDesign’s bundled frontend guidance and the copy-editing workflow it references, informed the edit. The OpenDesign editor was not used.
 
 The upstream SVG was retrieved on 2026-11-13 from the main branch. Its SHA-256 before inline accessibility and colour attributes were added was `7421820090b50ac79d7c2bf7c951a433d7098a8a9c474809207bdd45f62d9d46`.
+
+## Resource policy and recovery
+
+Every HTML page declares a content security policy before its first resource
+and uses a no-referrer policy. Pages load images, styles and fonts from the
+site origin. GitHub Pages controls the HTTP response headers. Framing
+protection (`frame-ancestors` or `X-Frame-Options`) and
+`X-Content-Type-Options` require a host or edge that can set those headers.
+
+Before approving a Pages change, record the last verified source commit and
+keep its complete built artifact. Serve the candidate and the retained
+artifact locally under `/hyper-chamber/` and check the homepage, a guide,
+their styles and images, and the download links. If the live output needs
+recovery, the owner can revert the offending change through a reviewed PR
+to `develop`, which triggers a fresh Pages build from the restored source.
+After the deployment, repeat the checks against the public URL and record
+the deployment and source commit.

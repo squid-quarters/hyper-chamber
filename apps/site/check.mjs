@@ -1,3 +1,4 @@
+import {checkDocumentSecurity} from './security.mjs';
 import {access, readFile, readdir, stat} from 'node:fs/promises';
 import {dirname, isAbsolute, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -14,6 +15,7 @@ async function checkGuideLinks(directory) {
 	await visit(root);
 	for (const file of files) {
 		const html = await readFile(file, 'utf8');
+		checkDocumentSecurity(html);
 		if ((html.match(/<h1\b/g) ?? []).length !== 1)
 			throw new Error(`Expected one main heading in ${file}`);
 		if (/<script\b|\son[a-z]+\s*=/i.test(html)) throw new Error(`Executable HTML in ${file}`);

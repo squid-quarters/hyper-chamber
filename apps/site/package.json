@@ -6,7 +6,7 @@
 	"scripts": {
 		"build": "node build.mjs",
 		"check": "node check.mjs",
-		"typecheck": "node --check build.mjs && node --check check.mjs && node --check docs.mjs && node --check docs.test.mjs",
+		"typecheck": "node --check build.mjs && node --check check.mjs && node --check docs.mjs && node --check docs.test.mjs && node --check security.mjs",
 		"test": "node --test docs.test.mjs"
 	},
 	"devDependencies": {
