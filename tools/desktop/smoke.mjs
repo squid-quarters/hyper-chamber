@@ -10,6 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {parseArgs} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {assertNativeRuntime} from './runtime.mjs';
+import {trackOwnedProcess} from './owned-processes.mjs';
 
 const {values} = parseArgs({
 	options: {
@@ -62,7 +63,7 @@ assertNativeRuntime(identity, {platform: metadata.platform, arch: metadata.archi
 const scratch = await mkdtemp(join(tmpdir(), 'hyper-chamber-installer-smoke-'));
 const token = randomUUID();
 let child;
-let knownOwned = [];
+let owned;
 let output = '';
 let interrupted = false;
 let launchNative = !!values.native;
@@ -74,63 +75,6 @@ process.once('SIGINT', () => {
 process.once('SIGTERM', () => {
 	interrupted = true;
 });
-function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		if (error.code === 'ESRCH') return false;
-		throw error;
-	}
-}
-function descendants(pid) {
-	if (process.platform === 'win32') {
-		const script =
-			'$ErrorActionPreference="Stop"; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress';
-		const rows = JSON.parse(
-			execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-				encoding: 'utf8',
-				timeout: 10000,
-				windowsHide: true,
-			}),
-		);
-		const found = [],
-			queue = [pid];
-		while (queue.length) {
-			const parent = queue.shift();
-			for (const item of rows)
-				if (item.ParentProcessId === parent) {
-					found.push(item.ProcessId);
-					queue.push(item.ProcessId);
-				}
-		}
-		return found;
-	}
-	const rows = execFileSync('ps', ['-axo', 'pid=,ppid='], {encoding: 'utf8', timeout: 10000})
-		.trim()
-		.split('\n')
-		.map(row => row.trim().split(/\s+/).map(Number));
-	const found = [],
-		queue = [pid];
-	while (queue.length) {
-		const parent = queue.shift();
-		for (const [id, parentId] of rows)
-			if (parentId === parent) {
-				found.push(id);
-				queue.push(id);
-			}
-	}
-	return found;
-}
-
-function signalOwned(pid, signal) {
-	try {
-		process.kill(pid, signal);
-	} catch (error) {
-		if (error.code !== 'ESRCH') throw error;
-	}
-}
-
 async function waitFor(test, message, timeout = 45000) {
 	const until = Date.now() + timeout;
 	while (Date.now() < until) {
@@ -181,12 +125,13 @@ async function launch(library = join(scratch, 'library')) {
 				'--app-version',
 				metadata.appVersion,
 			];
+	const launchedAt = Date.now();
 	child = spawn(launchNative ? resolve(values.native) : node, args, {
 		env,
 		stdio: ['ignore', 'pipe', 'pipe'],
 		windowsHide: true,
 	});
-	knownOwned = [child.pid];
+	owned = trackOwnedProcess(child, launchedAt);
 	child.stdout.on('data', chunk => {
 		output += chunk;
 	});
@@ -197,6 +142,7 @@ async function launch(library = join(scratch, 'library')) {
 	child.once('error', error => {
 		spawnError = error;
 	});
+	if (child.pid) owned.observe();
 	await waitFor(async () => {
 		if (spawnError) throw spawnError;
 		if (child.exitCode !== null || child.signalCode !== null)
@@ -212,13 +158,19 @@ async function launch(library = join(scratch, 'library')) {
 		if (child.exitCode !== null || child.signalCode !== null)
 			throw new Error('Native app exited during window startup.\n' + output);
 	}
-	knownOwned = [...new Set([...knownOwned, ...descendants(child.pid)])];
+	const processes = owned.observe();
+	if (launchNative && process.platform === 'win32') {
+		assert.ok(
+			processes.some(entry => entry.pid === child.pid),
+			'Could not verify the installed Windows process identity.',
+		);
+	}
 	return url;
 }
 async function stop(url) {
 	if (!child) return;
-	const owned = [...new Set([...knownOwned, ...descendants(child.pid), child.pid])];
-	console.log('Owned smoke process IDs: ' + owned.join(', '));
+	owned.observe();
+	console.log('Owned smoke process IDs: ' + owned.pids().join(', '));
 	if (launchNative) child.kill('SIGTERM');
 	else {
 		const response = await fetch(url + '/api/admin/shutdown', {
@@ -229,11 +181,7 @@ async function stop(url) {
 		});
 		assert.equal(response.status, 200);
 	}
-	await waitFor(
-		() => owned.every(pid => !alive(pid)),
-		'Owned packaged processes did not stop.',
-		12000,
-	);
+	await waitFor(() => !owned.running(), 'Owned packaged processes did not stop.', 12000);
 	child = undefined;
 }
 
@@ -250,8 +198,7 @@ async function packCommand(request) {
 		values.native ? ['--pack', '--json'] : [join(resources, 'authoring/cli.mjs'), '--json'],
 		{env, cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true},
 	);
-	const owned = new Set();
-	if (tool.pid) owned.add(tool.pid);
+	const toolProcesses = trackOwnedProcess(tool, started);
 	let stdout = Buffer.alloc(0),
 		stderr = Buffer.alloc(0),
 		failure,
@@ -291,7 +238,7 @@ async function packCommand(request) {
 			if (Date.now() - started > 45000)
 				throw new Error('Packaged authoring CLI exceeded its 45-second deadline.');
 			if (tool.pid && Date.now() >= sampleAt) {
-				for (const pid of descendants(tool.pid)) owned.add(pid);
+				toolProcesses.observe();
 				sampleAt = Date.now() + 500;
 			}
 			await delay(20);
@@ -307,37 +254,31 @@ async function packCommand(request) {
 		assert.equal(result.ok, true, `The authoring CLI rejected ${request.command}.`);
 		return result.result;
 	} finally {
-		let enumerationError;
-		if (tool.pid && alive(tool.pid)) {
-			try {
-				for (const pid of descendants(tool.pid)) owned.add(pid);
-			} catch (error) {
-				// Still stop the exact child and previously observed descendants if
-				// process inventory failed; never report an unverified cleanup green.
-				enumerationError = error;
-			}
-		}
-		const running = [...owned].reverse().filter(alive);
-		if (running.length) {
-			console.log('Owned pack CLI process IDs: ' + running.join(', '));
-			for (const pid of running) {
-				signalOwned(pid, 'SIGTERM');
-			}
-			let deadline = Date.now() + 2500;
-			while (running.some(alive) && Date.now() < deadline) await delay(25);
-			for (const pid of running.filter(alive)) {
-				signalOwned(pid, 'SIGKILL');
-			}
-			deadline = Date.now() + 2500;
-			while (running.some(alive) && Date.now() < deadline) await delay(25);
-			assert.ok(
-				running.every(pid => !alive(pid)),
-				'An owned pack CLI process survived cleanup.',
-			);
-		}
-		assert.equal(enumerationError, undefined, 'Pack CLI descendants could not be fully inspected.');
+		await cleanupOwned(toolProcesses, 'pack CLI');
 	}
 }
+async function cleanupOwned(processes, label) {
+	let running;
+	try {
+		running = processes.running();
+	} catch (error) {
+		// signal() falls back to signalling the held direct child if inventory fails.
+		processes.signal('SIGKILL');
+		throw error;
+	}
+	if (!running) return;
+	console.log(`Cleaning ${label} process IDs: ${processes.pids().join(', ')}`);
+	for (const signal of ['SIGTERM', 'SIGKILL']) {
+		processes.signal(signal);
+		const deadline = Date.now() + 2500;
+		while (Date.now() < deadline) {
+			if (!processes.running()) return;
+			await delay(100);
+		}
+	}
+	assert.ok(!processes.running(), `An owned ${label} process survived cleanup.`);
+}
+
 async function verifyPackAuthoringCli() {
 	const profiles = await packCommand({command: 'profiles'});
 	assert.ok(
@@ -644,20 +585,9 @@ try {
 	console.error(JSON.stringify(failure, null, 2));
 	throw error;
 } finally {
-	if (child?.pid) {
-		const owned = [...new Set([...knownOwned, ...descendants(child.pid), child.pid])].reverse();
-		console.error('Cleaning failed smoke process IDs: ' + owned.join(', '));
-		for (const pid of owned) {
-			try {
-				process.kill(pid, 'SIGTERM');
-			} catch {}
-		}
-		await delay(1200);
-		for (const pid of owned.filter(alive)) {
-			try {
-				process.kill(pid, 'SIGKILL');
-			} catch {}
-		}
+	try {
+		if (child?.pid) await cleanupOwned(owned, 'installed smoke');
+	} finally {
+		await rm(scratch, {recursive: true, force: true});
 	}
-	await rm(scratch, {recursive: true, force: true});
 }
