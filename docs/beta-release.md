@@ -75,3 +75,28 @@ node tools/release/assemble.mjs --installers /path/to/installers --packs /path/t
 ```
 
 Pack creation runs sequentially and verifies completed entries when resumed. Packs retain reference IDs, execution revisions, media hashes and source credits. Each archive must remain below the app's and GitHub's 2 GiB per-file limit. Publication authority is recorded in `content/publication.json`; it does not establish third-party media licensing or in-game verification.
+
+## Rehearse whole-library recovery
+
+Before staging the next release, mount or install the exact candidate and
+the published v1.0.0 build for each target in disposable runner directories.
+Record the installer SHA-256 values and candidate source commit. Verify the
+previous installer against the published release manifest before using it.
+
+Run the existing packaged smoke with `--previous-resources` pointing to the
+previous bundle's runtime directory. Use `--resources` for the candidate
+and the usual platform and architecture arguments. On a fresh CI runner,
+supply the candidate executable with `--native` to verify native startup.
+
+The smoke reads a released-schema fixture with the old backend and copies
+the stopped library in full. After the candidate upgrades it, the smoke
+checks that the old backend refuses the upgraded database without changing
+its bytes. Then it moves the upgraded folder aside, restores the whole copy
+and verifies the notes, library ID and representative media through the old
+backend. Keep an output record showing `upgrade.wholeLibraryRecovery: true`
+for the exact three artifacts. A normal installer verification record
+without this field still needs the recovery rehearsal.
+
+Preserve the newer library if a downgrade is needed. Quit the app, move its
+library aside, restore the complete pre-upgrade copy, and open that copy
+with its corresponding app. A SQLite snapshot covers only the database.

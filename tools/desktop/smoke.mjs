@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import {spawn, execFileSync} from 'node:child_process';
+import {spawn, spawnSync, execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
-import {cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {createServer} from 'node:net';
@@ -15,6 +15,7 @@ const {values} = parseArgs({
 	options: {
 		resources: {type: 'string'},
 		native: {type: 'string'},
+		'previous-resources': {type: 'string'},
 		output: {type: 'string'},
 		'expected-platform': {type: 'string'},
 		'expected-arch': {type: 'string'},
@@ -22,7 +23,7 @@ const {values} = parseArgs({
 });
 if (!values.resources)
 	throw new Error(
-		'Usage: node tools/desktop/smoke.mjs --resources PATH [--native EXECUTABLE] --expected-platform darwin|win32 --expected-arch arm64|x64',
+		'Usage: node tools/desktop/smoke.mjs --resources PATH [--native EXECUTABLE] [--previous-resources VERIFIED_V1_RESOURCES] --expected-platform darwin|win32 --expected-arch arm64|x64',
 	);
 if (values.native && process.env.CI !== 'true')
 	throw new Error(
@@ -150,38 +151,55 @@ async function freePort() {
 	await new Promise(ok => server.close(ok));
 	return port;
 }
-async function launch(library = join(scratch, 'library')) {
-	activeLibrary = library;
-	const port = await freePort(),
-		url = `http://127.0.0.1:${port}`;
+function backendArgs(directory, library, port, version) {
+	return [
+		join(directory, 'server/cli.mjs'),
+		'--library-dir',
+		library,
+		'--web-dir',
+		join(directory, 'web'),
+		'--seed-dir',
+		join(directory, 'seed'),
+		'--port',
+		String(port),
+		'--host',
+		'127.0.0.1',
+		'--app-version',
+		version,
+	];
+}
+
+function smokeEnvironment(settings) {
 	const env = {
 		...process.env,
-		HYPER_CHAMBER_PORT: String(port),
-		HYPER_CHAMBER_LIBRARY_DIR: library,
 		HYPER_CHAMBER_PARENT_PID: String(process.pid),
 		HYPER_CHAMBER_ADMIN_TOKEN: token,
-		HYPER_CHAMBER_DIAGNOSTICS_PATH: join(scratch, 'native-startup.jsonl'),
+		...settings,
 	};
 	delete env.HYPER_CHAMBER_RESOURCES_DIR;
 	delete env.NODE_OPTIONS;
-	const args = launchNative
+	return env;
+}
+
+async function launch(library = join(scratch, 'library'), previous) {
+	const native = launchNative && !previous;
+	activeLibrary = library;
+	const port = await freePort(),
+		url = `http://127.0.0.1:${port}`;
+	const env = smokeEnvironment({
+		HYPER_CHAMBER_PORT: String(port),
+		HYPER_CHAMBER_LIBRARY_DIR: library,
+		HYPER_CHAMBER_DIAGNOSTICS_PATH: join(scratch, 'native-startup.jsonl'),
+	});
+	const args = native
 		? []
-		: [
-				join(resources, 'server/cli.mjs'),
-				'--library-dir',
-				env.HYPER_CHAMBER_LIBRARY_DIR,
-				'--web-dir',
-				join(resources, 'web'),
-				'--seed-dir',
-				join(resources, 'seed'),
-				'--port',
-				String(port),
-				'--host',
-				'127.0.0.1',
-				'--app-version',
-				metadata.appVersion,
-			];
-	child = spawn(launchNative ? resolve(values.native) : node, args, {
+		: backendArgs(
+				previous?.directory ?? resources,
+				library,
+				port,
+				previous?.version ?? metadata.appVersion,
+			);
+	child = spawn(native ? resolve(values.native) : (previous?.node ?? node), args, {
 		env,
 		stdio: ['ignore', 'pipe', 'pipe'],
 		windowsHide: true,
@@ -207,7 +225,7 @@ async function launch(library = join(scratch, 'library')) {
 			return false;
 		}
 	}, 'Packaged application did not become ready.');
-	if (launchNative) {
+	if (native) {
 		await delay(2000);
 		if (child.exitCode !== null || child.signalCode !== null)
 			throw new Error('Native app exited during window startup.\n' + output);
@@ -215,11 +233,11 @@ async function launch(library = join(scratch, 'library')) {
 	knownOwned = [...new Set([...knownOwned, ...descendants(child.pid)])];
 	return url;
 }
-async function stop(url) {
+async function stop(url, native = launchNative) {
 	if (!child) return;
 	const owned = [...new Set([...knownOwned, ...descendants(child.pid), child.pid])];
 	console.log('Owned smoke process IDs: ' + owned.join(', '));
-	if (launchNative) child.kill('SIGTERM');
+	if (native) child.kill('SIGTERM');
 	else {
 		const response = await fetch(url + '/api/admin/shutdown', {
 			method: 'POST',
@@ -396,7 +414,46 @@ async function verifyPackAuthoringCli() {
 	};
 }
 
-async function verifyReleasedLibraryUpgrade() {
+async function loadPreviousRuntime(argument) {
+	if (!argument) return;
+	const directory = resolve(argument);
+	const previous = JSON.parse(await readFile(join(directory, 'runtime.json'), 'utf8'));
+	const executable = join(directory, process.platform === 'win32' ? 'node.exe' : 'node');
+	assert.equal(previous.appVersion, '1.0.0', 'Provide the verified v1.0.0 bundle.');
+	assert.equal(previous.platform, metadata.platform);
+	assert.equal(previous.architecture, metadata.architecture);
+	assert.equal(
+		createHash('sha256')
+			.update(await readFile(executable))
+			.digest('hex'),
+		previous.nodeSha256,
+	);
+	return {directory, node: executable, version: previous.appVersion};
+}
+
+async function releasedLibraryState(previous, library) {
+	const address = await launch(library, previous);
+	try {
+		const runtime = await (await fetch(address + '/api/runtime')).json();
+		const {entries} = await (await fetch(address + '/api/practice')).json();
+		const {references} = await (await fetch(address + '/api/catalog')).json();
+		assert.equal(runtime.appVersion, previous.version);
+		assert.equal(
+			entries['dhalsim-full-early-lights-od-fire'].note,
+			'Keep this released-library note.',
+		);
+		assert.equal(references.length, 3);
+		const clip = await fetch(address + references[0].media.clip, {headers: {Range: 'bytes=0-127'}});
+		assert.equal(clip.status, 206);
+		const sample = Buffer.from(await clip.arrayBuffer());
+		assert.equal(sample.length, 128);
+		return {entries, sample, libraryId: runtime.libraryId};
+	} finally {
+		await stop(address, false);
+	}
+}
+
+async function verifyReleasedLibraryUpgrade(previous) {
 	const library = join(scratch, 'released-v1-library');
 	const seed = JSON.parse(await readFile(join(resources, 'seed/manifest.json'), 'utf8'));
 	const legacy = {
@@ -447,6 +504,9 @@ async function verifyReleasedLibraryUpgrade() {
 				.update(await readFile(join(packRoot, file.path)))
 				.digest('hex'),
 		);
+	const backup = join(scratch, 'released-v1-backup');
+	const before = previous && (await releasedLibraryState(previous, library));
+	if (previous) await cp(library, backup, {recursive: true, force: false, errorOnExist: true});
 	const expectedId = '6e1b9675-e60a-4e04-8ae7-d6a93d219380';
 	let address = await launch(library);
 	const runtime = await (await fetch(address + '/api/runtime')).json();
@@ -506,7 +566,39 @@ async function verifyReleasedLibraryUpgrade() {
 		'Reopening a migrated library must not create another migration snapshot.',
 	);
 	await stop(address);
-	return {from: '1.0.0', schema: 2, legacyPacks: 1, preservedEntries: Object.keys(entries).length};
+	if (previous) {
+		const database = join(library, 'hyper-chamber.sqlite');
+		const upgradedBytes = await readFile(database);
+		const refused = spawnSync(
+			previous.node,
+			backendArgs(previous.directory, library, 0, previous.version),
+			{
+				env: smokeEnvironment(),
+				encoding: 'utf8',
+				timeout: 15000,
+				killSignal: 'SIGKILL',
+				windowsHide: true,
+			},
+		);
+		assert.ifError(refused.error);
+		assert.equal(refused.signal, null);
+		assert.ok(Number.isInteger(refused.status) && refused.status !== 0);
+		assert.match(
+			refused.stdout + refused.stderr,
+			/This library needs a newer Hyper Chamber version/,
+		);
+		assert.deepEqual(await readFile(database), upgradedBytes);
+		await rename(library, join(scratch, 'upgraded-v2-library'));
+		await cp(backup, library, {recursive: true, force: false, errorOnExist: true});
+		assert.deepEqual(await releasedLibraryState(previous, library), before);
+	}
+	return {
+		from: '1.0.0',
+		schema: 2,
+		legacyPacks: 1,
+		preservedEntries: Object.keys(entries).length,
+		...(previous ? {wholeLibraryRecovery: true} : {}),
+	};
 }
 
 try {
@@ -589,7 +681,9 @@ try {
 	assert.equal(stored.entries[reference.id].note, 'Installer smoke persistence.');
 	assert.equal(stored.entries[reference.id].saved, true);
 	await stop(url);
-	const upgrade = await verifyReleasedLibraryUpgrade();
+	const upgrade = await verifyReleasedLibraryUpgrade(
+		await loadPreviousRuntime(values['previous-resources']),
+	);
 	const proof = {
 		passed: true,
 		upgrade,
