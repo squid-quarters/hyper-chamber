@@ -87,3 +87,31 @@ Mac notarization and Windows publisher signing remain deferred. Installers run
 with the user's normal privileges and there is no automatic update feed. Use
 OS-approved first-launch flows and publish new, checksummed installers to deliver
 these fixes; do not disable quarantine or replace an existing release's assets.
+
+## Rust dependency follow-up — 29 November 2026
+
+The candidate lockfile updates `url` from **2.5.8 to 2.5.9** and `cookie` from
+**0.18.2 to 0.18.3**. These fixes remain unreleased until new installers are
+verified and published. They do not alter v1.0.0 already installed by users.
+
+- [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)
+  affects upstream URL origin evaluation. Native host authorization compares
+  scheme, host and port directly. The native origin regression checks that a
+  blob URL cannot authorize a host command even when it embeds the app origin.
+- [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)
+  concerns private-cookie nonces after a process forks. The locked shipped target
+  feature graphs enable only cookie's default feature, not `private`, so the
+  affected `PrivateJar` implementation is not compiled. The compatible patched
+  version is retained rather than relying on that configuration indefinitely.
+- A fresh OSV batch checked all **470 registry packages**. The remaining hits are
+  chrono 0.4.45 (RUSTSEC-2026-0543, unmaintained), glib 0.18.5, proc-macro-error
+  1.0.4, zbus_names 4.3.5, zvariant 5.15.1 and zvariant_derive 5.15.1. Locked normal
+  and build dependency graphs for Apple Silicon, Intel Mac and Windows x64 exclude
+  all six. They are not silently suppressed or declared fixed. Reassess before
+  adding Linux or changing native features.
+
+Local Apple Silicon verification used Rust 1.94.1: native tests, rustfmt and
+clippy with warnings denied passed. Cross-target dependency graph inspection is
+not a Windows/Intel native execution claim. The existing installer PR matrix must
+finish its actual installed-artifact checks before release. No signing keys,
+notarization credentials, OS trust settings or user libraries were accessed.

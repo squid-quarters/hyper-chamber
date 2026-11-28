@@ -435,6 +435,7 @@ console.log('HYPER_CHAMBER_NODE_PATH_PASSED');"#,
         for url in [
             "http://127.0.0.1:5391/",
             "http://localhost:5390/",
+            "blob:http://127.0.0.1:5390/example",
             "https://127.0.0.1:5390/",
             "http://user@127.0.0.1:5390/",
             "https://example.com/",
