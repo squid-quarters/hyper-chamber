@@ -1,3 +1,4 @@
+import {checkDocumentSecurity} from './security.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
@@ -47,6 +48,7 @@ test('downloaded sample is complete, attributable and rebuilds without mutating 
 	const directory = await mkdtemp(join(tmpdir(), 'hc-site-docs-test-'));
 	try {
 		await buildGuides(repo, directory);
+		checkDocumentSecurity(await readFile(join(directory, 'create-packs/index.html'), 'utf8'));
 		assert.deepEqual(await readFile(join(repo, 'docs/packs/sample/workspace.json')), before);
 		const downloads = join(directory, 'create-packs/downloads');
 		const pack = unzipSync(await readFile(join(downloads, 'sample.hcpack')));

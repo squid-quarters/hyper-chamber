@@ -6,8 +6,8 @@
 	"scripts": {
 		"build": "node build.mjs",
 		"check": "node check.mjs",
-		"typecheck": "node --check build.mjs && node --check check.mjs && node --check docs.mjs && node --check docs.test.mjs",
-		"test": "node --test docs.test.mjs"
+		"typecheck": "node --check build.mjs && node --check check.mjs && node --check docs.mjs && node --check docs.test.mjs && node --check security.mjs && node --check security.test.mjs",
+		"test": "node --test docs.test.mjs security.test.mjs"
 	},
 	"devDependencies": {
 		"@fontsource/barlow-condensed": "5.3.0",

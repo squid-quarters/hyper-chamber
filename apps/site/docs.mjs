@@ -1,3 +1,4 @@
+import {securityMeta} from './security.mjs';
 import {cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -86,7 +87,7 @@ function guideDocument(page, rendered, index) {
 	const previous = guidePages[index - 1];
 	const next = guidePages[index + 1];
 	return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="color-scheme" content="light" /><meta name="theme-color" content="#202822" />
+<html lang="en"><head><meta charset="utf-8" />${securityMeta}<meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="color-scheme" content="light" /><meta name="theme-color" content="#202822" />
 <title>${escape(page.title)} · Hyper Chamber</title><meta name="description" content="Create, edit and maintain local Hyper Chamber reference packs. Manual editor and AI authoring guides for the 1.1.0 development build." />
 <link rel="canonical" href="https://squid-quarters.github.io/hyper-chamber/create-packs/${page.file === 'index' ? '' : `${page.file}.html`}" /><link rel="icon" href="../assets/brand-mark.svg" type="image/svg+xml" /><link rel="stylesheet" href="../style.css" /></head>
 <body class="guide-page"><a class="skip-link" href="#main">Skip to Content</a>
